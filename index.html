@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <title>2-Tier MSA 트래픽 & 장애 복구 시뮬레이터</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        svg * { transition: all 0.5s ease; }
+        .pod-red { fill: #fecaca; stroke: #ef4444; stroke-width: 3; }
+        .pod-green { fill: #dcfce7; stroke: #22c55e; stroke-width: 2; }
+        .text-error { fill: #ef4444; font-weight: bold; }
+        @keyframes pulse { 0% { r: 4; opacity: 1; } 100% { r: 10; opacity: 0; } }
+        .pvc-pulse { animation: pulse 1s infinite; fill: #8b5cf6; }
+    </style>
+</head>
+<body class="bg-slate-100 min-h-screen p-8 font-sans">
+
+<div class="max-w-6xl mx-auto bg-white rounded-3xl shadow-2xl overflow-hidden">
+    <div class="bg-indigo-900 text-white p-6 flex justify-between items-center">
+        <div>
+            <h1 class="text-2xl font-bold">2-Tier MSA 아키텍처 시뮬레이터</h1>
+            <p class="text-indigo-200 text-sm">트래픽 흐름과 자가 치유(Self-healing) 메커니즘 분석</p>
+        </div>
+        <div id="status-badge" class="px-4 py-2 bg-green-500 rounded-full font-bold text-sm">시스템 정상</div>
+    </div>
+
+    <div class="grid grid-cols-3 gap-6 p-6 bg-slate-50 border-b">
+        <div class="space-y-2">
+            <label class="block text-sm font-bold text-slate-700">트래픽 부하 (Traffic Load)</label>
+            <input type="range" id="load-slider" min="1" max="10" value="3" class="w-full h-2 bg-slate-200 rounded-lg appearance-none cursor-pointer">
+        </div>
+        <div class="flex flex-col justify-center items-center gap-2">
+            <span class="text-sm font-bold text-slate-700">접속 방식</span>
+            <div class="flex bg-white rounded-lg p-1 border">
+                <button id="btn-nodeport" onclick="toggleIngress(false)" class="px-4 py-1 rounded-md text-sm font-bold bg-indigo-600 text-white">NodePort</button>
+                <button id="btn-ingress" onclick="toggleIngress(true)" class="px-4 py-1 rounded-md text-sm font-bold text-slate-600">Ingress</button>
+            </div>
+        </div>
+        <div class="flex items-center justify-center">
+            <button id="btn-fail" onclick="triggerFailure()" class="w-full py-3 bg-red-500 hover:bg-red-600 text-white font-bold rounded-xl transition-all shadow-lg active:scale-95">
+                MySQL 파드 강제 종료 (Simulate Failure)
+            </button>
+        </div>
+    </div>
+
+    <div class="p-10 flex justify-center bg-white">
+        <svg width="900" height="400" viewBox="0 0 900 400" id="main-svg">
+            <defs>
+                <filter id="shadow"><feDropShadow dx="0" dy="2" stdDeviation="3" flood-opacity="0.1"/></filter>
+            </defs>
+
+            <g id="group-external">
+                <circle cx="80" cy="200" r="35" fill="#f1f5f9" stroke="#94a3b8" stroke-width="2" />
+                <text x="80" y="208" text-anchor="middle" font-size="30">🌐</text>
+                <text x="80" y="255" text-anchor="middle" font-size="12" font-weight="bold" fill="#64748b">사용자 트래픽</text>
+            </g>
+
+            <g id="group-gateway">
+                <rect x="200" y="140" width="120" height="120" rx="15" fill="#fff" stroke="#6366f1" stroke-width="3" filter="url(#shadow)"/>
+                <text x="260" y="190" id="gw-label" text-anchor="middle" font-size="16" font-weight="bold" fill="#4338ca">NodePort</text>
+                <text x="260" y="215" id="gw-sub" text-anchor="middle" font-size="11" fill="#6366f1">Port: 30303</text>
+            </g>
+
+            <g id="group-wp">
+                <rect x="400" y="50" width="140" height="300" rx="20" fill="#f8fafc" stroke="#3b82f6" stroke-width="1" stroke-dasharray="5,5"/>
+                <text x="470" y="40" text-anchor="middle" font-size="12" font-weight="bold" fill="#3b82f6">WordPress (Replicas: 3)</text>
+                
+                <rect x="420" y="70" width="100" height="60" rx="10" class="pod-green" />
+                <text x="470" y="105" text-anchor="middle" font-size="12" font-weight="bold" fill="#166534">WP Pod 1</text>
+                
+                <rect x="420" y="170" width="100" height="60" rx="10" class="pod-green" />
+                <text x="470" y="205" text-anchor="middle" font-size="12" font-weight="bold" fill="#166534">WP Pod 2</text>
+                
+                <rect x="420" y="270" width="100" height="60" rx="10" class="pod-green" />
+                <text x="470" y="305" text-anchor="middle" font-size="12" font-weight="bold" fill="#166534">WP Pod 3</text>
+            </g>
+
+            <g id="group-mysql">
+                <rect id="mysql-pod-box" x="630" y="140" width="120" height="120" rx="15" class="pod-green" filter="url(#shadow)"/>
+                <text x="690" y="190" id="db-label" text-anchor="middle" font-size="16" font-weight="bold" fill="#166534">MySQL DB</text>
+                <text x="690" y="215" id="db-status" text-anchor="middle" font-size="11" fill="#16a34a">Running</text>
+                <text id="error-msg" x="690" y="285" text-anchor="middle" font-size="12" class="text-error" opacity="0">DB Connection Error!</text>
+            </g>
+
+            <g id="group-storage">
+                <path d="M 800 150 Q 850 150 850 200 T 800 250 L 780 250 L 780 150 Z" fill="#ede9fe" stroke="#8b5cf6" stroke-width="2"/>
+                <text x="815" y="205" text-anchor="middle" font-size="12" font-weight="bold" fill="#7c3aed" transform="rotate(90, 815, 205)">STORAGE (PV)</text>
+                <circle id="pvc-dot" cx="750" cy="200" r="6" class="pvc-pulse"/>
+            </g>
+
+            <g id="particles"></g>
+        </svg>
+    </div>
+
+    <div id="log-box" class="bg-indigo-50 p-6 border-t border-indigo-100 min-h-[100px]">
+        <p class="text-indigo-900 font-medium">현재 시스템은 정상입니다. 트래픽이 웹 서버를 거쳐 DB로 원활하게 흐르고 있습니다.</p>
+    </div>
+</div>
+
+<script>
+    let isIngress = false;
+    let isFailed = false;
+    let particleInterval;
+
+    function toggleIngress(val) {
+        isIngress = val;
+        document.getElementById('btn-nodeport').className = isIngress ? "px-4 py-1 rounded-md text-sm font-bold text-slate-600" : "px-4 py-1 rounded-md text-sm font-bold bg-indigo-600 text-white";
+        document.getElementById('btn-ingress').className = isIngress ? "px-4 py-1 rounded-md text-sm font-bold bg-indigo-600 text-white" : "px-4 py-1 rounded-md text-sm font-bold text-slate-600";
+        document.getElementById('gw-label').textContent = isIngress ? "Ingress" : "NodePort";
+        document.getElementById('gw-sub').textContent = isIngress ? "wordpress.com" : "Port: 30303";
+    }
+
+    function createParticle(x1, y1, x2, y2, color) {
+        const svg = document.getElementById('particles');
+        const p = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+        p.setAttribute("r", "3");
+        p.setAttribute("fill", color);
+        p.setAttribute("cx", x1);
+        p.setAttribute("cy", y1);
+        svg.appendChild(p);
+
+        p.animate([
+            { transform: 'translate(0,0)', opacity: 1 },
+            { transform: `translate(${x2-x1}px, ${y2-y1}px)`, opacity: 0 }
+        ], { duration: 1000, easing: 'linear' }).onfinish = () => p.remove();
+    }
+
+    function startTraffic() {
+        if(particleInterval) clearInterval(particleInterval);
+        const load = 1100 - (document.getElementById('load-slider').value * 100);
+        
+        particleInterval = setInterval(() => {
+            // User to Gateway
+            createParticle(115, 200, 200, 200, "#6366f1");
+            
+            // Gateway to WP (Random Pod)
+            const targetY = [100, 200, 300][Math.floor(Math.random()*3)];
+            setTimeout(() => createParticle(320, 200, 420, targetY, "#3b82f6"), 300);
+
+            // WP to DB (Only if not failed)
+            if(!isFailed) {
+                setTimeout(() => createParticle(520, targetY, 630, 200, "#22c55e"), 600);
+            }
+        }, load);
+    }
+
+    function triggerFailure() {
+        if(isFailed) return;
+        isFailed = true;
+        
+        const box = document.getElementById('mysql-pod-box');
+        const status = document.getElementById('db-status');
+        const badge = document.getElementById('status-badge');
+        const log = document.getElementById('log-box');
+        const error = document.getElementById('error-msg');
+
+        box.classList.replace('pod-green', 'pod-red');
+        status.textContent = "Terminating...";
+        status.setAttribute('fill', '#ef4444');
+        badge.textContent = "장애 발생";
+        badge.className = "px-4 py-2 bg-red-500 rounded-full font-bold text-sm";
+        error.setAttribute('opacity', '1');
+        log.innerHTML = "<p class='text-red-700 font-bold'>[ALERT] MySQL 파드 장애 감지! WordPress 파드가 DB 연결에 실패하여 500 에러를 반환합니다. 쿠버네티스가 새 파드를 스케줄링 중입니다...</p>";
+
+        // Recovery simulation
+        setTimeout(() => {
+            status.textContent = "ContainerCreating...";
+            log.innerHTML = "<p class='text-orange-600 font-medium'>[RECOVERY] 새 MySQL 파드가 생성되었습니다. 기존 PV/PVC를 마운트하여 데이터를 복구 중입니다.</p>";
+        }, 2500);
+
+        setTimeout(() => {
+            isFailed = false;
+            box.classList.replace('pod-red', 'pod-green');
+            status.textContent = "Running";
+            status.setAttribute('fill', '#16a34a');
+            badge.textContent = "시스템 정상";
+            badge.className = "px-4 py-2 bg-green-500 rounded-full font-bold text-sm";
+            error.setAttribute('opacity', '0');
+            log.innerHTML = "<p class='text-indigo-900 font-medium'>[SUCCESS] 자가 치유 완료. 서비스가 정상화되었습니다. PV 덕분에 이전 데이터가 완벽히 보존되었습니다.</p>";
+        }, 5000);
+    }
+
+    document.getElementById('load-slider').oninput = startTraffic;
+    startTraffic();
+</script>
+</body>
+</html>
